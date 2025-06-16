@@ -1,24 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Modal, View, Text, TextInput, StyleSheet } from "react-native";
+import {
+  Modal,
+  View,
+  Text,
+  TextInput,
+  StyleSheet,
+  Platform,
+} from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import axios from "axios";
 import CONFIG from "../../config/config";
 import { fetchStats } from "../../utils/fetchStats";
 import AppButton from "../AppButton";
-import AppleHealthKit, { HealthKitPermissions } from "react-native-health";
-import { Platform } from "react-native";
-
-const permissions: HealthKitPermissions = {
-  permissions: {
-    read: [
-      AppleHealthKit.Constants.Permissions.DistanceWalkingRunning,
-      AppleHealthKit.Constants.Permissions.StepCount,
-      AppleHealthKit.Constants.Permissions.DistanceCycling,
-      AppleHealthKit.Constants.Permissions.Workout,
-    ],
-    write: [],
-  },
-};
+import { Pedometer } from "expo-sensors";
 
 const RouteManager = ({
   routeStarted,
@@ -31,27 +25,12 @@ const RouteManager = ({
   setPrayerCount,
 }) => {
   const routeStartTime = useRef<number | null>(null); // Store the route start time
-
-  // State for mileage entry modal
   const [showMileageModal, setShowMileageModal] = useState(false);
   const [enteredMileage, setEnteredMileage] = useState("");
-
-  // State for commitment completion modal
   const [showCommitmentModal, setShowCommitmentModal] = useState(false);
-
-  const [hasPermissions, setHasPermissions] = useState(false);
-  const [healthStartDate, setHealthStartDate] = useState<Date | null>(null);
-
-  useEffect(() => {
-    AppleHealthKit.initHealthKit(permissions, (err) => {
-      if (err) {
-        console.error("Error initializing HealthKit:", err);
-        return;
-      }
-      console.log("HealthKit initialized successfully");
-      setHasPermissions(true);
-    });
-  }, []);
+  const [pedometerStartDate, setPedometerStartDate] = useState<Date | null>(
+    null
+  );
 
   // Start the route
   useEffect(() => {
@@ -79,7 +58,7 @@ const RouteManager = ({
         console.log("Route started successfully:", response.data.data);
         setRouteId(response.data.data.id);
         routeStartTime.current = Date.now(); // Record the start time of the route
-        setHealthStartDate(new Date());
+        setPedometerStartDate(new Date());
       } catch (error) {
         console.error("Error starting route:", error);
       }
@@ -103,10 +82,8 @@ const RouteManager = ({
       }
 
       const totalMileage = routeDistance + mileageToAdd;
-
       const accessToken = await AsyncStorage.getItem("accessToken");
       if (!accessToken) throw new Error("No access token found");
-
       const idToken = await AsyncStorage.getItem("idToken");
       if (!idToken) throw new Error("No ID token found");
 
@@ -137,7 +114,7 @@ const RouteManager = ({
       setRouteId(null);
       setRouteDistance(0.0);
       routeStartTime.current = null; // Reset the start time
-      setHealthStartDate(null);
+      setPedometerStartDate(null);
       setEnteredMileage("");
       setShowMileageModal(false);
       setPrayerCount && setPrayerCount(0);
@@ -209,43 +186,32 @@ const RouteManager = ({
     }
   }, [routeDistance, routeId, routeStarted]);
 
-  // Update route distance every 10 seconds
+  // Query pedometer for distance every 10 seconds
   useEffect(() => {
     let distanceInterval;
 
-    if (routeStarted && healthStartDate) {
-      console.log("Starting distance interval...");
+    if (routeStarted && pedometerStartDate) {
       distanceInterval = setInterval(() => {
-        console.log("HealthKit interval running...");
-        const options = {
-          startDate: healthStartDate.toISOString(),
-          endDate: new Date().toISOString(),
-          type: "DistanceWalkingRunning",
-          unit: "meter", // Optional, defaults to meters
-        };
-        AppleHealthKit.getSamples(options, (err, results) => {
-          if (err) {
-            console.error("Error fetching HealthKit samples:", err);
-            return;
-          }
-          console.log("HealthKit samples:", results);
-          // Sum up the distances from all samples
-          const totalDistanceMeters = results.reduce(
-            (sum, sample) => sum + (sample.quantity || 0),
-            0
-          );
-          // Convert to miles (1 mile = 1609.34 meters)
-          const totalDistanceMiles = totalDistanceMeters / 1609.34;
-          setRouteDistance(parseFloat(totalDistanceMiles.toFixed(2)));
-        });
+        const start = pedometerStartDate;
+        const end = new Date();
+        Pedometer.getStepCountAsync(start, end)
+          .then((result) => {
+            // Estimate distance: steps * average stride length (meters)
+            const strideLength = 0.762; // average adult stride in meters
+            const distanceMeters = result.steps * strideLength;
+            const miles = distanceMeters / 1609.34;
+            setRouteDistance(parseFloat(miles.toFixed(2)));
+          })
+          .catch((err) => {
+            console.error("Error fetching pedometer steps:", err);
+          });
       }, 10000);
     }
 
     return () => {
-      console.log("Clearing distance interval...");
       clearInterval(distanceInterval);
     };
-  }, [routeStarted, healthStartDate]);
+  }, [routeStarted, pedometerStartDate]);
 
   return (
     <>
